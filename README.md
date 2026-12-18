@@ -67,19 +67,7 @@ FZBox/
     ├── RemoteImage.swift       Image loading with cache
     ├── Localization.swift      Arabic and English strings
     ├── Theme.swift             Colors, fonts, poster views
-    └── Assets.xcassets/        App icon
-```
-
-## Building
-
-The project is generated from `project.yml` with XcodeGen, so no `.xcodeproj` file is stored in the repository.
-
-1. Put `FZBox.zip` in the repository root.
-2. Push to the `main` branch, or run the **Build IPA** workflow manually from the Actions tab.
-3. When the run completes, download the `FZBox-ipa` artifact.
-
-The workflow unzips `FZBox.zip`, runs `xcodegen generate`, builds for `iphoneos` without code signing, and packages `FZBox.ipa`.
-
+    └── Assets.xcassets/        App 
 ## Installing
 
 The IPA is unsigned. Sign and install it with a tool such as:
