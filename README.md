@@ -85,6 +85,6 @@ The IPA is unsigned. Sign and install it with a tool such as:
 
 ## Developer
 
-- Developer: Jafar Hussien Akab
+- Developer: Frezon , Jafar Hussien Akab
 - Version: 1.0
 - TikTok: [@frezcode](https://www.tiktok.com/@frezcode)
