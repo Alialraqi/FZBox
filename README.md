@@ -70,11 +70,7 @@ FZBox/
     └── Assets.xcassets/        App 
 ## Installing
 
-The IPA is unsigned. Sign and install it with a tool such as:
-
-- **Sideloadly** or **AltStore** using a free Apple ID (apps must be refreshed every 7 days).
-- **TrollStore** on supported devices.
-
+The IPA is unsigned. Sign and install it 
 ## Notes
 
 - Background download and follow-check timing is controlled by iOS and may vary between devices.
