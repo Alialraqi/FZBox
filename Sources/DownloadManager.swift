@@ -8,7 +8,7 @@ struct DownloadItem: Codable, Identifiable, Equatable {
     let poster: String?
     let quality: String
     let fileName: String
-    let sourceURL: String
+    let sourceURL: String?
     let date: Date
 }
 
@@ -129,7 +129,7 @@ final class DownloadManager: NSObject, ObservableObject {
         if let data = resume {
             task = session.downloadTask(withResumeData: data)
         } else {
-            guard let url = URL(string: meta.sourceURL) else { return }
+            guard let source = meta.sourceURL, let url = URL(string: source) else { return }
             var req = URLRequest(url: url)
             req.setValue(CinemanaAPI.referer, forHTTPHeaderField: "Referer")
             task = session.downloadTask(with: req)
@@ -188,7 +188,7 @@ final class DownloadManager: NSObject, ObservableObject {
     private func load() {
         if let d = UserDefaults.standard.data(forKey: storeKey),
            let v = try? JSONDecoder().decode([DownloadItem].self, from: d) {
-            items = v
+            items = v.filter { FileManager.default.fileExists(atPath: DownloadStorage.folder.appendingPathComponent($0.fileName).path) }
         }
         if let d = UserDefaults.standard.data(forKey: pendingKey),
            let v = try? JSONDecoder().decode([DownloadItem].self, from: d) {

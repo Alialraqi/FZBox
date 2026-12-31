@@ -1,6 +1,7 @@
 import SwiftUI
 import AVKit
 import UIKit
+import Combine
 
 struct PlayItem: Identifiable, Hashable {
     let id: String
@@ -167,6 +168,10 @@ final class PlayerViewModel: ObservableObject {
 final class PlayerHostController: UIViewController {
     let avc = AVPlayerViewController()
     private let vm: PlayerViewModel
+    private let subtitleLabel = UILabel()
+    private let qualityButton = UIButton(type: .system)
+    private let subtitleButton = UIButton(type: .system)
+    private var cancellables = Set<AnyCancellable>()
 
     init(vm: PlayerViewModel) {
         self.vm = vm
@@ -192,20 +197,116 @@ final class PlayerHostController: UIViewController {
         avc.player = vm.player
 
         avc.loadViewIfNeeded()
-        if let overlay = avc.contentOverlayView {
-            let host = UIHostingController(rootView: PlayerOverlay(vm: vm))
-            host.view.backgroundColor = .clear
-            avc.addChild(host)
-            host.view.translatesAutoresizingMaskIntoConstraints = false
-            overlay.addSubview(host.view)
-            NSLayoutConstraint.activate([
-                host.view.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-                host.view.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-                host.view.topAnchor.constraint(equalTo: overlay.topAnchor),
-                host.view.bottomAnchor.constraint(equalTo: overlay.bottomAnchor),
-            ])
-            host.didMove(toParent: avc)
+        setupOverlay()
+        bindViewModel()
+        refreshControls()
+    }
+
+    private func setupOverlay() {
+        guard let overlay = avc.contentOverlayView else { return }
+
+        subtitleLabel.numberOfLines = 0
+        subtitleLabel.textAlignment = .center
+        subtitleLabel.textColor = .white
+        subtitleLabel.font = .systemFont(ofSize: subtitleFontSize(), weight: .semibold)
+        subtitleLabel.shadowColor = .black
+        subtitleLabel.shadowOffset = CGSize(width: 0, height: 1)
+        subtitleLabel.isUserInteractionEnabled = false
+        subtitleLabel.isHidden = true
+        subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        for button in [qualityButton, subtitleButton] {
+            var config = UIButton.Configuration.filled()
+            config.baseBackgroundColor = UIColor.black.withAlphaComponent(0.6)
+            config.baseForegroundColor = .white
+            config.cornerStyle = .capsule
+            button.configuration = config
+            button.showsMenuAsPrimaryAction = true
         }
+
+        let stack = UIStackView(arrangedSubviews: [subtitleButton, qualityButton])
+        stack.axis = .horizontal
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        overlay.addSubview(subtitleLabel)
+        overlay.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 12),
+            stack.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -12),
+            subtitleLabel.leadingAnchor.constraint(equalTo: overlay.leadingAnchor, constant: 24),
+            subtitleLabel.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -24),
+            subtitleLabel.bottomAnchor.constraint(equalTo: overlay.bottomAnchor, constant: -64),
+        ])
+    }
+
+    private func subtitleFontSize() -> CGFloat {
+        let sizes: [CGFloat] = [16, 22, 30]
+        let i = UserDefaults.standard.integer(forKey: "subtitleSize")
+        return sizes[min(max(i, 0), 2)]
+    }
+
+    private func bindViewModel() {
+        vm.$subtitleText
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] text in
+                self?.subtitleLabel.text = text
+                self?.subtitleLabel.isHidden = text.isEmpty
+            }
+            .store(in: &cancellables)
+
+        vm.$streams
+            .combineLatest(vm.$selected)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in self?.refreshControls() }
+            .store(in: &cancellables)
+
+        vm.$tracks
+            .combineLatest(vm.$activeTrack)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, _ in self?.refreshControls() }
+            .store(in: &cancellables)
+
+        vm.$player
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] player in
+                guard let self = self, self.avc.player !== player else { return }
+                self.avc.player = player
+            }
+            .store(in: &cancellables)
+    }
+
+    private func refreshControls() {
+        qualityButton.isHidden = vm.streams.count < 2
+        subtitleButton.isHidden = vm.tracks.isEmpty
+
+        var qConfig = qualityButton.configuration
+        qConfig?.title = vm.selected?.resolution.isEmpty == false ? vm.selected?.resolution : L.t("quality")
+        qualityButton.configuration = qConfig
+        let qualityActions: [UIAction] = vm.streams.map { stream in
+            let title = stream.resolution.isEmpty ? "Default" : stream.resolution
+            let isOn = vm.selected == stream
+            return UIAction(title: title, state: isOn ? .on : .off) { [weak self] _ in
+                guard let self = self else { return }
+                Task { @MainActor in self.vm.select(stream) }
+            }
+        }
+        qualityButton.menu = UIMenu(children: qualityActions)
+
+        var sConfig = subtitleButton.configuration
+        sConfig?.title = vm.activeTrack?.name ?? L.t("subtitles")
+        subtitleButton.configuration = sConfig
+        let off = UIAction(title: L.t("subtitles_off"), state: vm.activeTrack == nil ? .on : .off) { [weak self] _ in
+            guard let self = self else { return }
+            Task { @MainActor in await self.vm.selectTrack(nil) }
+        }
+        let trackActions: [UIAction] = vm.tracks.map { track in
+            UIAction(title: track.name, state: vm.activeTrack == track ? .on : .off) { [weak self] _ in
+                guard let self = self else { return }
+                Task { @MainActor in await self.vm.selectTrack(track) }
+            }
+        }
+        subtitleButton.menu = UIMenu(children: [off] + trackActions)
     }
 
     func updatePlayer() {
@@ -217,11 +318,20 @@ extension PlayerHostController: AVPlayerViewControllerDelegate {
     func playerViewController(_ playerViewController: AVPlayerViewController,
                               willBeginFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
         applyFill(fullscreen: true)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.applyFill(fullscreen: true)
+        }, completion: { [weak self] _ in
+            self?.applyFill(fullscreen: true)
+        })
     }
 
     func playerViewController(_ playerViewController: AVPlayerViewController,
                               willEndFullScreenPresentationWithAnimationCoordinator coordinator: UIViewControllerTransitionCoordinator) {
-        applyFill(fullscreen: false)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.applyFill(fullscreen: false)
+        }, completion: { [weak self] _ in
+            self?.applyFill(fullscreen: false)
+        })
     }
 
     private func applyFill(fullscreen: Bool) {
@@ -239,84 +349,6 @@ struct NativePlayer: UIViewControllerRepresentable {
 
     func updateUIViewController(_ controller: PlayerHostController, context: Context) {
         controller.updatePlayer()
-    }
-}
-
-struct PlayerOverlay: View {
-    @ObservedObject var vm: PlayerViewModel
-    @AppStorage("subtitleSize") private var subtitleSize = 1
-
-    private var fontSize: CGFloat {
-        [16, 22, 30][min(max(subtitleSize, 0), 2)]
-    }
-
-    var body: some View {
-        VStack {
-            HStack(spacing: 8) {
-                Spacer()
-                if !vm.tracks.isEmpty { subtitleMenu }
-                if vm.streams.count > 1 { qualityMenu }
-            }
-            .padding(12)
-
-            Spacer()
-
-            if !vm.subtitleText.isEmpty {
-                Text(vm.subtitleText)
-                    .font(.system(size: fontSize, weight: .semibold))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .shadow(color: .black, radius: 3)
-                    .padding(.horizontal, 24)
-                    .padding(.bottom, 64)
-                    .allowsHitTesting(false)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var qualityMenu: some View {
-        Menu {
-            ForEach(vm.streams) { s in
-                Button {
-                    vm.select(s)
-                } label: {
-                    if vm.selected == s {
-                        Label(s.resolution.isEmpty ? "Default" : s.resolution, systemImage: "checkmark")
-                    } else {
-                        Text(s.resolution.isEmpty ? "Default" : s.resolution)
-                    }
-                }
-            }
-        } label: {
-            pill("slider.horizontal.3", vm.selected?.resolution ?? L.t("quality"))
-        }
-    }
-
-    private var subtitleMenu: some View {
-        Menu {
-            Button(L.t("subtitles_off")) {
-                Task { await vm.selectTrack(nil) }
-            }
-            ForEach(vm.tracks) { track in
-                Button(track.name) {
-                    Task { await vm.selectTrack(track) }
-                }
-            }
-        } label: {
-            pill("captions.bubble", vm.activeTrack?.name ?? L.t("subtitles"))
-        }
-    }
-
-    private func pill(_ icon: String, _ text: String) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-            Text(text).font(.caption.bold()).lineLimit(1)
-        }
-        .foregroundStyle(.white)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(.black.opacity(0.6), in: Capsule())
     }
 }
 

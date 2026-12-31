@@ -36,12 +36,14 @@ struct RootView: View {
     @AppStorage("bgTheme") private var bgRaw = "dark"
     @AppStorage("fontDesign") private var fontRaw = "standard"
     @AppStorage("fontSize") private var sizeRaw = "normal"
+    @AppStorage("welcomeMessageShown") private var welcomeMessageShown = false
     @Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var resume = ResumeStore.shared
     @ObservedObject private var net = NetworkMonitor.shared
     @State private var offer: ResumeEntry?
     @State private var resumeNow: ResumeEntry?
     @State private var wentToBackground = false
+    @State private var showWelcomeMessage = false
 
     var body: some View {
         TabView {
@@ -74,7 +76,11 @@ struct RootView: View {
         .onAppear {
             Notify.requestPermission()
             BackgroundJobs.schedule()
-            offerResume()
+            if !welcomeMessageShown {
+                showWelcomeMessage = true
+            } else {
+                offerResume()
+            }
         }
         .onChange(of: scenePhase) { phase in
             switch phase {
@@ -92,22 +98,50 @@ struct RootView: View {
             }
         }
         .alert(
-            L.t("resume_title"),
-            isPresented: Binding(get: { offer != nil }, set: { if !$0 { offer = nil } }),
-            presenting: offer
-        ) { entry in
-            Button(L.t("resume_yes")) { resumeNow = entry }
-            Button(L.t("resume_no"), role: .cancel) {}
-        } message: { entry in
-            Text("\(entry.title)\n\(L.t("resume_from")) \(fmtTime(entry.position))")
+            showWelcomeMessage ? "مرحبا بك في FZBox" : L.t("resume_title"),
+            isPresented: Binding(
+                get: { showWelcomeMessage || offer != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        if showWelcomeMessage {
+                            dismissWelcomeMessage()
+                        } else {
+                            offer = nil
+                        }
+                    }
+                }
+            )
+        ) {
+            if showWelcomeMessage {
+                Button("متابعة") { dismissWelcomeMessage() }
+            } else if let entry = offer {
+                Button(L.t("resume_yes")) { resumeNow = entry }
+                Button(L.t("resume_no"), role: .cancel) {}
+            }
+        } message: {
+            if showWelcomeMessage {
+                Text("تم تطوير البرنامج لخدمة العراقيين بواسطة جعفر حسين عكاب. شكراً لتحميلك التطبيق الخاص بنا.")
+            } else if let entry = offer {
+                Text("\(entry.title)\n\(L.t("resume_from")) \(fmtTime(entry.position))")
+            }
         }
         .fullScreenCover(item: $resumeNow) { entry in
             ResumeCover(entry: entry)
         }
     }
 
+    private func dismissWelcomeMessage() {
+        guard showWelcomeMessage else { return }
+        showWelcomeMessage = false
+        welcomeMessageShown = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            offerResume()
+        }
+    }
+
     private func offerResume() {
-        guard offer == nil, resumeNow == nil, let last = resume.mostRecent else { return }
+        guard !showWelcomeMessage, offer == nil, resumeNow == nil,
+              let last = resume.mostRecent else { return }
         offer = last
     }
 }
